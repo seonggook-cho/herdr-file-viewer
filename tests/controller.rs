@@ -2964,6 +2964,66 @@ fn image_target_covers_only_image_files_with_no_modal_open() {
 }
 
 #[test]
+fn collection_strip_replaces_the_tree_and_shows_the_picked_picture_large() {
+    let dir = TempDir::new();
+    std::fs::create_dir(dir.path().join("lion")).unwrap();
+    std::fs::create_dir(dir.path().join("puma")).unwrap();
+    std::fs::write(dir.path().join("lion/v3.png"), "x").unwrap();
+    std::fs::write(dir.path().join("puma/v1.png"), "x").unwrap();
+    std::fs::write(dir.path().join("b.txt"), "x").unwrap();
+    let (mut ctrl, _, _) = controller(dir.path(), false, StubGit::default(), false);
+    ctrl.set_pane_geometry(wide_geometry());
+    let picked = vec![
+        dir.path().join("lion/v3.png"),
+        dir.path().join("puma/v1.png"),
+    ];
+
+    ctrl.set_collection(picked.clone());
+    let (files, index, _) = ctrl.gallery_target().expect("the strip shows at launch");
+    assert_eq!((files, index), (picked.clone(), 0));
+    assert!(
+        ctrl.view_state().nodes.is_empty(),
+        "the tree rows give way to the strip"
+    );
+    assert_eq!(ctrl.image_target().map(|t| t.0), Some(picked[0].clone()));
+
+    ctrl.step_collection(1);
+    assert_eq!(ctrl.image_target().map(|t| t.0), Some(picked[1].clone()));
+    ctrl.step_collection(1);
+    assert_eq!(
+        ctrl.gallery_target().map(|t| t.1),
+        Some(1),
+        "stops at the last picture"
+    );
+    assert!(
+        ctrl.tree().selected().is_some_and(|n| n.path == picked[1]),
+        "the hidden tree follows, so the content title matches"
+    );
+
+    ctrl.handle(Intent::ShowHelp);
+    assert_eq!(ctrl.gallery_target(), None, "a modal hides the strip");
+    assert_eq!(ctrl.image_target(), None);
+    ctrl.handle_help_key(key(KeyCode::Esc));
+    assert!(
+        ctrl.gallery_target().is_some(),
+        "closing it brings the strip back"
+    );
+
+    ctrl.toggle_collection();
+    assert_eq!(ctrl.gallery_target(), None, "g goes back to the tree");
+    assert!(!ctrl.view_state().nodes.is_empty());
+    ctrl.toggle_collection();
+    assert_eq!(
+        ctrl.gallery_target().map(|t| t.1),
+        Some(1),
+        "and back, on the same picture"
+    );
+
+    ctrl.pick_collection(0);
+    assert_eq!(ctrl.image_target().map(|t| t.0), Some(picked[0].clone()));
+}
+
+#[test]
 fn a_content_click_then_a_same_row_tree_click_is_not_a_double_click() {
     // Regression (opus review of PR #16): the tree and content panes share row numbers, so with
     // the column-agnostic double-click match a content click followed by a tree click on the

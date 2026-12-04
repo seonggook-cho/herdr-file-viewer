@@ -43,7 +43,7 @@ const PLAY_FPS: u32 = 15;
 /// Used when the terminal does not report its pixel size.
 const DEFAULT_CELL_PX: (u32, u32) = (10, 20);
 /// Homebrew's bin directory is missing from `PATH` when herdr is launched outside a shell.
-const FFMPEG_PATHS: &[&str] = &[
+pub(crate) const FFMPEG_PATHS: &[&str] = &[
     "ffmpeg",
     "/opt/homebrew/bin/ffmpeg",
     "/usr/local/bin/ffmpeg",

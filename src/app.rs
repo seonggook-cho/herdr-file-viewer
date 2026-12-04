@@ -11,6 +11,7 @@ use crate::controller::{
     EditorOutcome, Effects, GitService, RenderResult, RootProviders,
 };
 use crate::editor::{EditorLauncher, SpawnError, Spawner};
+use crate::gallery::{self, Gallery};
 use crate::git::{self, Baseline, Status};
 use crate::image_preview::{self, ImagePreview};
 use crate::presenter::{self, ViewState};
@@ -167,6 +168,10 @@ pub fn run(open_flag: Option<String>) -> io::Result<()> {
             crate::open_target::parse_open_target_preferring_file(&raw, names_a_file)
     {
         controller.apply_open_target(&target);
+    }
+    // A collection of pictures from any folders, shown as one grid over the content pane.
+    if let Some(list) = std::env::var_os(gallery::GALLERY_ENV).filter(|v| !v.is_empty()) {
+        controller.set_collection(gallery::read_collection(Path::new(&list)));
     }
     // Format the Settings section body for the `?` overlay (AC-15, AC-18): reflects the load
     // outcome plus every effective setting, so a user can see what's actually in effect, and the
@@ -337,20 +342,27 @@ fn event_loop(terminal: &mut DefaultTerminal, controller: &mut Controller) -> io
     let mut dirty = true; // paint the first frame
     let mut cwd_root = PathBuf::new();
     let mut images = ImagePreview::new();
+    let mut grid = Gallery::new();
     loop {
         follow_root(controller.root(), &mut cwd_root);
         let drawing = dirty;
         if drawing {
             images.erase_bar(&mut io::stdout())?;
+            grid.erase_labels(&mut io::stdout())?;
         }
         draw_if_needed(terminal, controller, &mut dirty)?;
         if drawing {
             images.set_target(controller.image_target());
+            grid.set_target(controller.gallery_target());
         }
-        images.set_input_waiting(event::poll(Duration::ZERO)?);
-        images.sync(&mut io::stdout(), image_preview::cell_pixels())?;
+        let waiting = event::poll(Duration::ZERO)?;
+        images.set_input_waiting(waiting);
+        grid.set_input_waiting(waiting);
+        let cell = image_preview::cell_pixels();
+        images.sync(&mut io::stdout(), cell)?;
+        grid.sync(&mut io::stdout(), cell)?;
 
-        let tick = if images.busy() {
+        let tick = if images.busy() || grid.busy() {
             VIDEO_TICK
         } else if controller.finder_busy() {
             FINDER_BUSY_TICK
@@ -439,6 +451,27 @@ fn event_loop(terminal: &mut DefaultTerminal, controller: &mut Controller) -> io
                     if key.kind == KeyEventKind::Press
                         && images.seekable()
                         && images.handle_key(&key) => {}
+                // `g` (or `ㅎ` on a Korean layout) switches the tree column between the collection's
+                // thumbnail strip and the file tree. Unbound by default.
+                Event::Key(key)
+                    if key.kind == KeyEventKind::Press
+                        && controller.has_collection()
+                        && matches!(key.code, KeyCode::Char('g' | 'G' | 'ㅎ')) =>
+                {
+                    dirty |= controller.toggle_collection().redraw;
+                }
+                // Over the strip, up/down (and j/k, ㅓ/ㅏ) pick the previous/next picture.
+                Event::Key(key)
+                    if key.kind == KeyEventKind::Press
+                        && controller.collection_on()
+                        && let Some(delta) = match key.code {
+                            KeyCode::Up | KeyCode::Char('k' | 'ㅏ') => Some(-1),
+                            KeyCode::Down | KeyCode::Char('j' | 'ㅓ') => Some(1),
+                            _ => None,
+                        } =>
+                {
+                    dirty |= controller.step_collection(delta).redraw;
+                }
                 Event::Key(key)
                     if key.kind == KeyEventKind::Press
                         && let Some(intent) = input::decode(key, controller.bindings()) =>
@@ -446,6 +479,7 @@ fn event_loop(terminal: &mut DefaultTerminal, controller: &mut Controller) -> io
                     let fx = controller.handle(intent);
                     if fx.clear {
                         images.invalidate();
+                        grid.invalidate();
                     }
                     // When `fx.clear` is set (an external program, the editor, drew over the
                     // screen), `apply_input_effects` forces a full repaint: `terminal.clear()`
@@ -467,10 +501,18 @@ fn event_loop(terminal: &mut DefaultTerminal, controller: &mut Controller) -> io
                 // wheel scrolls, dragging the divider resizes. It never quits the viewer.
                 // Clicks and drags on a video's seek bar move through the video instead.
                 Event::Mouse(me) if images.handle_mouse(&me) => {}
-                Event::Mouse(me) => {
-                    let fx = controller.handle_mouse(me);
-                    apply_input_effects(terminal, &mut dirty, fx, false);
-                }
+                // The collection's thumbnail strip: the wheel scrolls it, a click shows that picture.
+                Event::Mouse(me) => match grid.handle_mouse(&me) {
+                    gallery::MouseOutcome::Consumed => {}
+                    gallery::MouseOutcome::Pick(index) => {
+                        let fx = controller.pick_collection(index);
+                        apply_input_effects(terminal, &mut dirty, fx, false);
+                    }
+                    gallery::MouseOutcome::Ignored => {
+                        let fx = controller.handle_mouse(me);
+                        apply_input_effects(terminal, &mut dirty, fx, false);
+                    }
+                },
                 // The pane regained focus (herdr forwards focus events to a pane that opts in):
                 // re-read git state so external changes — a merge, pull, or commit in another
                 // pane — show in the tree without a relaunch. FocusLost needs no action.

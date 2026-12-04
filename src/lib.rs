@@ -11,6 +11,7 @@ pub mod editor;
 pub mod finder;
 pub mod focus_policy;
 pub mod fuzzy;
+pub mod gallery;
 pub mod git;
 pub mod help;
 pub mod herdr;

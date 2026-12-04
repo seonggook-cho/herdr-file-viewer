@@ -805,6 +805,12 @@ pub struct Controller {
     /// [`Self::changed_only`] (baseline-aware `c`). Cleared only by a second `d` (or by
     /// entering `c`, which turns this off).
     status_mode: bool,
+    /// Pictures opened together (`HERDR_FILE_VIEWER_GALLERY`), from any folders.
+    collection: Vec<PathBuf>,
+    /// While on, the tree column is a thumbnail strip of the collection and the content pane
+    /// shows the picked item large. `g` switches between the strip and the tree.
+    collection_on: bool,
+    collection_index: usize,
     /// Working-tree status (`git status`), cached separately from the baseline-dependent
     /// [`Self::changed`] set so status mode can filter independently of `b`.
     git_status: BTreeMap<PathBuf, Status>,
@@ -1114,6 +1120,9 @@ impl Controller {
             changed_only: false,
             diff_render_mode: DiffRenderMode::default(),
             status_mode: false,
+            collection: Vec::new(),
+            collection_on: false,
+            collection_index: 0,
             git_status: BTreeMap::new(),
             focus: Focus::Tree,
             prompt_target: PreviewTarget::Active,
@@ -1527,11 +1536,76 @@ impl Controller {
     /// modal hides it because terminal images always paint above the popup's text.
     pub fn image_target(&self) -> Option<(PathBuf, Rect)> {
         let rect = self.geom.content_inner?;
+        if let Some(path) = self.collection_picked() {
+            return matches!(self.modal, Modal::None).then_some((path, rect));
+        }
         let node = self.tree.selected()?;
         let previewable = matches!(self.modal, Modal::None)
             && node.kind == NodeKind::File
             && crate::image_preview::is_previewable(&node.path);
         previewable.then_some((node.path, rect))
+    }
+
+    /// The thumbnail strip to draw over the tree column, while the collection is on and no
+    /// modal is open: the files, the picked index and the tree interior.
+    pub fn gallery_target(&self) -> Option<crate::gallery::Target> {
+        let rect = self.geom.tree_inner?;
+        (self.collection_on && matches!(self.modal, Modal::None))
+            .then(|| (self.collection.clone(), self.collection_index, rect))
+    }
+
+    /// Open `files` as a collection and show the first one (launch: `HERDR_FILE_VIEWER_GALLERY`).
+    pub fn set_collection(&mut self, files: Vec<PathBuf>) {
+        self.collection = files;
+        self.collection_on = !self.collection.is_empty();
+        self.pick_collection(0);
+    }
+
+    pub fn has_collection(&self) -> bool {
+        !self.collection.is_empty()
+    }
+
+    pub fn collection_on(&self) -> bool {
+        self.collection_on
+    }
+
+    /// `g`: switch the tree column between the thumbnail strip and the file tree.
+    pub fn toggle_collection(&mut self) -> Effects {
+        if self.collection.is_empty() {
+            return Effects::noop();
+        }
+        self.collection_on = !self.collection_on;
+        if self.collection_on {
+            return self.pick_collection(self.collection_index);
+        }
+        Effects::redraw()
+    }
+
+    /// Move the picked item by `delta` (arrow keys over the strip), stopping at the ends.
+    pub fn step_collection(&mut self, delta: isize) -> Effects {
+        let last = self.collection.len().saturating_sub(1);
+        let next = self.collection_index.saturating_add_signed(delta).min(last);
+        self.pick_collection(next)
+    }
+
+    /// Show collection item `index` large. Inside the tree root it is also selected in the
+    /// (hidden) tree, so the content title and `O`/`R` follow it.
+    pub fn pick_collection(&mut self, index: usize) -> Effects {
+        let Some(path) = self.collection.get(index).cloned() else {
+            return Effects::noop();
+        };
+        self.collection_index = index;
+        if self.tree.reveal(&path) {
+            self.resync_filter_mirrors();
+            self.dispatch_render();
+        }
+        Effects::redraw()
+    }
+
+    fn collection_picked(&self) -> Option<PathBuf> {
+        self.collection_on
+            .then(|| self.collection.get(self.collection_index).cloned())
+            .flatten()
     }
 
     /// The current tree root. Exposed so tests can assert re-root results.
@@ -2050,7 +2124,11 @@ impl Controller {
         // Build the visible node list once and read the selection from it, rather than calling
         // `tree.selected()` (which re-runs the gitignore-aware filesystem walk) a second time
         // for the wrap decision — `visible_nodes()` is the hot, per-frame path.
-        let nodes = self.tree.visible_nodes();
+        let nodes = if self.collection_on {
+            Vec::new() // the thumbnail strip is drawn over the empty tree column
+        } else {
+            self.tree.visible_nodes()
+        };
         let selected = self.tree.cursor_in(&nodes);
         // Active wrapping responds immediately to the live `w` preference while a width-sensitive
         // reflow is pending; the settled document captures the same value when that render lands.
@@ -2176,11 +2254,14 @@ impl Controller {
             // The tree's top-border title is the root directory basename; the bottom is the cached
             // current branch. The basename is empty only for a filesystem-root `/`, where
             // the Presenter falls back to "Files".
-            root_name: self
-                .root
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            root_name: if self.collection_on {
+                format!("{} pictures · g: files", self.collection.len())
+            } else {
+                self.root
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            },
             branch: self.current_branch.clone(),
             // AC-12: name the pin's worktree only when it is not the one being viewed. Compare the
             // full root paths, never the basenames — two checkouts of the same repo commonly share
