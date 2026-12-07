@@ -2255,7 +2255,7 @@ impl Controller {
             // current branch. The basename is empty only for a filesystem-root `/`, where
             // the Presenter falls back to "Files".
             root_name: if self.collection_on {
-                format!("{} pictures · g: files", self.collection.len())
+                format!("{} files · g: tree", self.collection.len())
             } else {
                 self.root
                     .file_name()

@@ -1,4 +1,4 @@
-//! Thumbnail sidebar for a collection of pictures from any folders (opened with
+//! Thumbnail sidebar for a collection of pictures and videos from any folders (opened with
 //! `HERDR_FILE_VIEWER_GALLERY`), like the sidebar of macOS Preview: the tree column becomes a
 //! vertical strip of thumbnails, and the picked one shows large in the content pane.
 //!
@@ -24,13 +24,11 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::SystemTime;
 
-/// Names a file listing the pictures of a collection, one absolute path per line.
+/// Names a file listing the pictures and videos of a collection, one absolute path per line.
 pub const GALLERY_ENV: &str = "HERDR_FILE_VIEWER_GALLERY";
 
-/// Still pictures accepted in a collection (a GIF shows its first frame).
-const EXTENSIONS: &[&str] = &[
-    "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "heic", "avif",
-];
+/// Videos get a "▶ " in front of their name; their thumbnail is the first frame.
+const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "m4v", "webm", "mkv"];
 /// Kitty image ids of the strip slots: `ID_BASE + slot`. Apart from the preview's 4242..4244.
 const ID_BASE: u32 = 5000;
 /// At least this many thumbnails fit the strip's height (when it is tall enough).
@@ -41,13 +39,14 @@ const MAX_THUMB_PX: u32 = 480;
 /// Pictures drawn per tick; the rest follow on the next ticks.
 const DRAWS_PER_SYNC: usize = 3;
 
-fn is_picture(path: &Path) -> bool {
+fn is_video(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+        .is_some_and(|e| VIDEO_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
-/// Read a collection list: one path per line, blank lines and non-pictures skipped, order kept.
+/// Read a collection list: one path per line, blank lines and files the preview can't show
+/// skipped, order kept. Pictures and videos both stay, like in the content pane.
 pub fn read_collection(list: &Path) -> Vec<PathBuf> {
     std::fs::read_to_string(list)
         .unwrap_or_default()
@@ -55,7 +54,7 @@ pub fn read_collection(list: &Path) -> Vec<PathBuf> {
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .map(PathBuf::from)
-        .filter(|p| is_picture(p))
+        .filter(|p| crate::image_preview::is_previewable(p))
         .collect()
 }
 
@@ -156,15 +155,16 @@ pub fn label_text(name: &str, width: u16) -> String {
     )
 }
 
-/// The label under a thumbnail: `folder/file`, since a collection mixes folders.
+/// The label under a thumbnail: `folder/file`, since a collection mixes folders; "▶ " marks a video.
 pub fn slot_name(path: &Path) -> String {
+    let mark = if is_video(path) { "\u{25b6} " } else { "" };
     let file = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     match path.parent().and_then(Path::file_name) {
-        Some(folder) => format!("{}/{file}", folder.to_string_lossy()),
-        None => file,
+        Some(folder) => format!("{mark}{}/{file}", folder.to_string_lossy()),
+        None => format!("{mark}{file}"),
     }
 }
 
@@ -528,17 +528,22 @@ mod tests {
             "\u{2026}on_v3.png"
         );
         assert_eq!(slot_name(Path::new("/a/lion/x.png")), "lion/x.png");
+        assert_eq!(slot_name(Path::new("/a/wan/S5a.MP4")), "\u{25b6} wan/S5a.MP4");
     }
 
     #[test]
-    fn collection_list_keeps_order_and_skips_non_pictures() {
+    fn collection_list_keeps_order_pictures_and_videos() {
         let list = std::env::temp_dir().join(format!("gallery_list_{}.txt", std::process::id()));
-        std::fs::write(&list, "/x/b/2.png\n\n/x/a/1.jpg\n/x/a/notes.txt\n").unwrap();
+        std::fs::write(&list, "/x/b/2.png\n\n/x/a/1.jpg\n/x/a/notes.txt\n/x/v/c.mp4\n").unwrap();
         let files = read_collection(&list);
         std::fs::remove_file(&list).unwrap();
         assert_eq!(
             files,
-            [PathBuf::from("/x/b/2.png"), PathBuf::from("/x/a/1.jpg")]
+            [
+                PathBuf::from("/x/b/2.png"),
+                PathBuf::from("/x/a/1.jpg"),
+                PathBuf::from("/x/v/c.mp4")
+            ]
         );
     }
 
